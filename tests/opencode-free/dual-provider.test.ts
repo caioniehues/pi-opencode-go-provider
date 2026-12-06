@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import opencodeGoExtension from "../../index";
 import { initialFreeModels } from "../../opencode-free/models";
+import {
+  normalizeFreeResponsesPayload,
+  normalizeResponsesFunctionOutputs,
+} from "../../opencode-free/request";
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
 type ProviderChatModelConfig = Extract<ProviderModelConfig, { reasoning: boolean }>;
@@ -145,10 +149,62 @@ describe("dual provider registration", () => {
       id: "subq-savant-1.4-free",
       contextWindow: 4_194_304,
       reasoning: true,
-      compat: { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens" },
+      thinkingLevelMap: {
+        off: null,
+        minimal: "minimal",
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: "xhigh",
+        max: "max",
+      },
+      promptCache: { short: 300 },
+      compat: { sessionAffinityFormat: "openai-nosession" },
     });
     expect(tinsel).toMatchObject({ id: "tinsel-alpha-free", reasoning: true });
     expect(iceman?.compat).toMatchObject({ requiresReasoningContentOnAssistantMessages: true });
+  });
+
+  it("normalizes Responses API payloads and flattens array function_call_output to string", () => {
+    const normalized = normalizeFreeResponsesPayload({
+      model: "subq-savant-1.4-free",
+      tool_choice: "none",
+      instructions: "<cwd>/tmp/work</cwd>\nFollow rules.",
+      input: [
+        { role: "user", content: [{ type: "input_text", text: "read a" }] },
+        {
+          type: "function_call_output",
+          call_id: "call_1",
+          output: [
+            { type: "input_text", text: "line 1" },
+            { type: "input_text", text: "line 2" },
+          ],
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_2",
+          output: null,
+        },
+      ],
+    });
+
+    expect(normalized.stream).toBe(true);
+    expect(normalized.tool_choice).toBeUndefined();
+    expect(normalized.tools).toEqual([{ type: "function", name: "read" }]);
+    expect(normalized.instructions).toContain("<env>\n Working directory: /tmp/work\n</env>");
+    expect(normalized.input).toEqual([
+      { role: "user", content: [{ type: "input_text", text: "read a" }] },
+      { type: "function_call_output", call_id: "call_1", output: "line 1\nline 2" },
+      { type: "function_call_output", call_id: "call_2", output: "" },
+    ]);
+
+    const untouched = normalizeResponsesFunctionOutputs({
+      model: "subq-savant-1.4-free",
+      input: [{ type: "function_call_output", call_id: "call_1", output: "already string" }],
+    });
+    expect(untouched.input).toEqual([
+      { type: "function_call_output", call_id: "call_1", output: "already string" },
+    ]);
   });
 
   it("registers /opencode-free command for status and session rotation", async () => {

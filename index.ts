@@ -51,6 +51,7 @@ import fs from "fs";
 import path from "path";
 import { acquireModelSync, cacheChangedSinceLoad, markCacheLoaded, writeFileAtomic } from "./sync-policy.ts";
 import piOpencodeFree from "./opencode-free/index.ts";
+import { isResponsesRequestPayload, normalizeResponsesFunctionOutputs } from "./opencode-free/request.ts";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -586,6 +587,14 @@ export default function (pi: ExtensionAPI) {
   pi.on("before_provider_headers", (event, ctx) => {
     if (ctx.model?.provider !== PROVIDER_ID) return;
     applyOpenCodeSessionHeaders(event.headers, ctx.sessionManager.getSessionId());
+  });
+
+  // SubQ Savant 1.4 Free's Responses validator rejects array function_call_output.output.
+  pi.on("before_provider_request", (event, ctx) => {
+    if (ctx.model?.provider !== PROVIDER_ID || ctx.model?.api !== "openai-responses") return undefined;
+    if (!isResponsesRequestPayload(event.payload)) return undefined;
+    const normalized = normalizeResponsesFunctionOutputs(event.payload);
+    return normalized !== event.payload ? normalized : undefined;
   });
 
   // Fire-and-forget: never await network here — startup must not block on the

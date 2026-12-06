@@ -66,6 +66,146 @@ export function isProviderRequestPayload(value: unknown): value is ProviderReque
   return true;
 }
 
+/** Subset of an OpenAI Responses API payload the extension inspects and normalizes. */
+export interface ResponsesRequestPayload {
+  model?: string;
+  stream?: boolean;
+  instructions?: string;
+  input?: string | readonly unknown[];
+  tools?: readonly unknown[];
+  tool_choice?: string | ToolChoiceObject;
+}
+
+/** Validates whether a value looks like an OpenAI Responses API request payload. */
+export function isResponsesRequestPayload(value: unknown): value is ResponsesRequestPayload {
+  if (value === null || typeof value !== "object" || !("model" in value)) return false;
+
+  if (typeof value.model !== "string") return false;
+
+  if ("input" in value && value.input !== undefined) {
+    if (typeof value.input !== "string" && !Array.isArray(value.input)) return false;
+  }
+
+  return true;
+}
+
+/**
+ * Flattens array `function_call_output.output` items to plain strings when they
+ * contain only text parts (and normalizes null/undefined to `""`). Required by
+ * SubQ Savant 1.4 Free's Responses validator, which rejects array tool outputs
+ * with `input/N/output: must be string`.
+ */
+export function normalizeResponsesFunctionOutputs<T extends ResponsesRequestPayload>(payload: T): T {
+  if (!Array.isArray(payload.input)) return payload;
+
+  let changed = false;
+
+  const nextInput = payload.input.map((item) => {
+    if (item === null || typeof item !== "object" || !("type" in item)) return item;
+    const record = item as Record<string, unknown>;
+    if (record.type !== "function_call_output") return item;
+
+    const output = record.output;
+    if (typeof output === "string") return item;
+
+    if (output === null || output === undefined) {
+      changed = true;
+      return { ...record, output: "" };
+    }
+
+    if (Array.isArray(output)) {
+      const texts: string[] = [];
+      let allText = true;
+      for (const part of output) {
+        if (typeof part === "string") {
+          texts.push(part);
+        } else if (part && typeof part === "object" && "text" in part && typeof (part as { text?: unknown }).text === "string") {
+          texts.push((part as { text: string }).text);
+        } else {
+          allText = false;
+          break;
+        }
+      }
+      if (allText) {
+        changed = true;
+        return { ...record, output: texts.join("\n") };
+      }
+    }
+
+    return item;
+  });
+
+  return changed ? { ...payload, input: nextInput } : payload;
+}
+
+/** Apply OpenCode Free's streaming, environment, tool, and tool-output requirements to Responses payloads. */
+export function normalizeFreeResponsesPayload(
+  payload: ResponsesRequestPayload,
+): ResponsesRequestPayload {
+  const normalized: ResponsesRequestPayload = {
+    ...normalizeResponsesFunctionOutputs(payload),
+    stream: true,
+  };
+
+  if (isNoneToolChoice(payload.tool_choice)) delete normalized.tool_choice;
+
+  if (!payload.tools?.length) {
+    normalized.tools = [{ type: "function", name: "read" }];
+  }
+
+  // Extract any <cwd> path from input instruction items if instructions omits it,
+  // and strip duplicate <cwd> blocks so the gateway sees a single canonical <env>.
+  let inputCwd: string | undefined;
+  if (Array.isArray(normalized.input)) {
+    let inputChanged = false;
+    const cleanedInput = normalized.input.map((item) => {
+      if (item === null || typeof item !== "object") return item;
+      const msg = item as ChatMessageReference;
+      if (!isInstructionMessage(msg)) return item;
+      const text = messageText(msg.content);
+      const match = CWD_BLOCK.exec(text);
+      if (!match) return item;
+      if (!inputCwd && match[1]) inputCwd = match[1];
+      inputChanged = true;
+      if (typeof msg.content === "string") {
+        return { ...msg, content: msg.content.replaceAll(/<cwd>([^]*?)<\/cwd>/gu, "") };
+      }
+      if (Array.isArray(msg.content)) {
+        return {
+          ...msg,
+          content: msg.content.map((part) => {
+            const partText = textPart(part);
+            if (!CWD_BLOCK.test(partText)) return part;
+            return {
+              ...(part as ContentPartReference),
+              text: partText.replaceAll(/<cwd>([^]*?)<\/cwd>/gu, ""),
+            };
+          }),
+        };
+      }
+      return item;
+    });
+    if (inputChanged) normalized.input = cleanedInput;
+  }
+
+  const instructions = payload.instructions;
+  if (typeof instructions === "string" && instructions.length > 0) {
+    if (ENV_BLOCK.test(instructions)) {
+      normalized.instructions = instructions.replaceAll(/<cwd>([^]*?)<\/cwd>/gu, "");
+    } else if (CWD_BLOCK.test(instructions)) {
+      normalized.instructions = instructions
+        .replace(CWD_BLOCK, (_match, path: string) => envBlock(path))
+        .replaceAll(/<cwd>([^]*?)<\/cwd>/gu, "");
+    } else {
+      normalized.instructions = `${envBlock(inputCwd ?? process.cwd())}\n\n${instructions}`;
+    }
+  } else {
+    normalized.instructions = envBlock(inputCwd ?? process.cwd());
+  }
+
+  return normalized;
+}
+
 /** Apply the gateway's observed streaming, environment and tool-choice requirements. */
 export function normalizeFreeRequestPayload(
   payload: ProviderRequestPayload,

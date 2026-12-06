@@ -1,12 +1,26 @@
 import {
   createAssistantMessageEventStream,
   openAICompletionsApi,
+  openAIResponsesApi,
   type Model,
 } from "@earendil-works/pi-ai/compat";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { applyClientHeaders, buildClientHeaders } from "./client-headers.ts";
 import { isFreeUsageLimitMessage, usageLimitMessage } from "./quota.ts";
-import { isProviderRequestPayload, normalizeFreeRequestPayload } from "./request.ts";
+import {
+  isProviderRequestPayload,
+  isResponsesRequestPayload,
+  normalizeFreeRequestPayload,
+  normalizeFreeResponsesPayload,
+} from "./request.ts";
+
+/**
+ * Free models routed natively through OpenAI Responses API inside `createFreeStream`.
+ * Keeping their registered `api` as `openai-completions` ensures Pi always dispatches
+ * them through our custom `streamSimple` (headers, TLS ciphers, quota handling, payload
+ * normalization), which then delegates to `openAIResponsesApi()`.
+ */
+export const RESPONSES_MODEL_IDS: ReadonlySet<string> = new Set(["subq-savant-1.4-free"]);
 
 /**
  * Delegates protocol handling and retries to Pi while normalizing every provider call.
@@ -28,7 +42,8 @@ export function createFreeStream(
     | { sessionId: string; cliVersion: string }
     | Promise<{ sessionId: string; cliVersion: string }>,
 ): NonNullable<ProviderConfig["streamSimple"]> {
-  const native = openAICompletionsApi();
+  const nativeCompletions = openAICompletionsApi();
+  const nativeResponses = openAIResponsesApi();
 
   return (model, context, options) => {
     const stream = createAssistantMessageEventStream();
@@ -42,29 +57,50 @@ export function createFreeStream(
         applyClientHeaders(headers, sessionId, cliVersion);
         let quotaMessage: string | undefined;
         let syntheticTool = false;
-        // SAFETY: this adapter is registered only for the openai-completions API.
-        const nativeModel = model as Model<"openai-completions">;
 
-        const inner = native.streamSimple(nativeModel, context, {
-          ...options,
-          headers,
-          onPayload: async (payload, requestModel) => {
-            const replacement = await options?.onPayload?.(payload, requestModel);
-            const request = replacement === undefined ? payload : replacement;
+        const isResponses =
+          model.api === "openai-responses" || RESPONSES_MODEL_IDS.has(model.id);
+        const fetchWithQuota: typeof fetch = async (input, init) => {
+          const response = await (options?.fetch ?? fetcher)(input, init);
+          quotaMessage =
+            response.status === 429 ? usageLimitMessage(response.headers, Date.now()) : undefined;
 
-            if (!isProviderRequestPayload(request)) return request;
-            syntheticTool = !request.tools?.length;
+          return response;
+        };
 
-            return normalizeFreeRequestPayload(request);
-          },
-          fetch: async (input, init) => {
-            const response = await (options?.fetch ?? fetcher)(input, init);
-            quotaMessage =
-              response.status === 429 ? usageLimitMessage(response.headers, Date.now()) : undefined;
+        const inner = isResponses
+          ? nativeResponses.streamSimple(
+              { ...model, api: "openai-responses" } as Model<"openai-responses">,
+              context,
+              {
+                ...options,
+                headers,
+                onPayload: async (payload, requestModel) => {
+                  const replacement = await options?.onPayload?.(payload, requestModel);
+                  const request = replacement === undefined ? payload : replacement;
 
-            return response;
-          },
-        });
+                  if (!isResponsesRequestPayload(request)) return request;
+                  syntheticTool = !request.tools?.length;
+
+                  return normalizeFreeResponsesPayload(request);
+                },
+                fetch: fetchWithQuota,
+              },
+            )
+          : nativeCompletions.streamSimple(model as Model<"openai-completions">, context, {
+              ...options,
+              headers,
+              onPayload: async (payload, requestModel) => {
+                const replacement = await options?.onPayload?.(payload, requestModel);
+                const request = replacement === undefined ? payload : replacement;
+
+                if (!isProviderRequestPayload(request)) return request;
+                syntheticTool = !request.tools?.length;
+
+                return normalizeFreeRequestPayload(request);
+              },
+              fetch: fetchWithQuota,
+            });
 
         for await (const event of inner) {
           if (syntheticTool && event.type.startsWith("toolcall_")) continue;
