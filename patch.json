@@ -233,5 +233,13 @@
       "supportsDeveloperRole": false,
       "maxTokensField": "max_tokens"
     }
+  },
+  "iceman-contributor-free": {
+    "compat": {
+      "supportsStore": false,
+      "supportsDeveloperRole": false,
+      "maxTokensField": "max_tokens",
+      "requiresReasoningContentOnAssistantMessages": true
+    }
   }
 }

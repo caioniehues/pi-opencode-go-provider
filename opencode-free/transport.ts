@@ -30,7 +30,14 @@ export function createTransport(
   directFetch: typeof fetch = globalThis.fetch,
   send: typeof httpsRequest = httpsRequest,
 ): InferenceTransport {
-  const agent = new Agent({ keepAlive: true, ciphers: OPENCODE_CIPHERS });
+  const agent = new Agent({
+    keepAlive: true,
+    keepAliveMsecs: 30_000,
+    maxSockets: 16,
+    maxFreeSockets: 8,
+    scheduling: "lifo",
+    ciphers: OPENCODE_CIPHERS,
+  });
 
   const fetcher: typeof fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -105,6 +112,9 @@ export function createTransport(
         );
       });
 
+      outgoing.on("socket", (socket) => {
+        socket.setNoDelay(true);
+      });
       outgoing.on("error", reject);
       outgoing.end(body);
     });

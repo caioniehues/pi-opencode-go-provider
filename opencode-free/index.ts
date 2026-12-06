@@ -8,6 +8,7 @@ import {
   CLIENT_VERSION,
   createCanonicalSessionId,
   createSessionSeed,
+  sessionIdAgeMs,
 } from "./client-headers.ts";
 import {
   DEFAULT_BASE_URL,
@@ -102,6 +103,33 @@ export function registerOpencodeFree(
   pi.registerProvider(PROVIDER_ID, config);
   registerChunkedCompaction(pi, PROVIDER_ID);
   registerBranchSummary(pi, PROVIDER_ID);
+
+  if (typeof pi.registerCommand === "function") {
+    pi.registerCommand("opencode-free", {
+      description: "Inspect OpenCode Free status or rotate the free-tier session identity",
+      handler: async (args, ctx) => {
+        const action = args.trim().toLowerCase();
+
+        if (action === "rotate") {
+          const ts = now();
+          sessionId = createCanonicalSessionId(dependencies.randomSeed(), ts);
+          store.save(sessionId, ts);
+          ctx.ui.notify(`OpenCode Free: rotated session identity (${sessionId.slice(0, 12)}…).`, "info");
+
+          return;
+        }
+
+        const ageMs = sessionIdAgeMs(sessionId, now());
+        const ageHours = ageMs === undefined ? "unknown" : `${(ageMs / 3_600_000).toFixed(1)}h`;
+        const activeModels = refreshState.cached?.entry.models ?? initialModels;
+        const ids = activeModels.map((m) => m.id).join(", ");
+        ctx.ui.notify(
+          `OpenCode Free: ${activeModels.length} models (${ids}) | session ${sessionId.slice(0, 12)}… (age ${ageHours}). Use "/opencode-free rotate" to renew session.`,
+          "info",
+        );
+      },
+    });
+  }
 }
 
 /**

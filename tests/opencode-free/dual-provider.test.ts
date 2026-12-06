@@ -12,12 +12,13 @@ type ProviderChatModelConfig = Extract<ProviderModelConfig, { reasoning: boolean
 interface FakePiState {
   providers: Map<string, ProviderConfig>;
   handlers: Map<string, FakeHandler[]>;
+  commands: Map<string, { handler: (args: string, ctx: unknown) => Promise<void> | void }>;
 }
 
 type FakeHandler = (event: unknown, ctx: unknown) => void | Promise<void>;
 
 function createFakePi(): { pi: ExtensionAPI; state: FakePiState } {
-  const state: FakePiState = { providers: new Map(), handlers: new Map() };
+  const state: FakePiState = { providers: new Map(), handlers: new Map(), commands: new Map() };
 
   const proxy = new Proxy(
     {},
@@ -42,7 +43,9 @@ function createFakePi(): { pi: ExtensionAPI; state: FakePiState } {
         }
 
         if (property === "registerCommand") {
-          return (): void => {};
+          return (name: string, cmd: { handler: (args: string, ctx: unknown) => Promise<void> | void }): void => {
+            state.commands.set(name, cmd);
+          };
         }
 
         return undefined;
@@ -93,6 +96,7 @@ describe("dual provider registration", () => {
       "reasoning" in model;
     const beam = go.models.filter(isChat).find((model) => model.id === "beam-contributor");
     const subq = go.models.filter(isChat).find((model) => model.id === "subq-savant-1.4-free");
+    const iceman = go.models.filter(isChat).find((model) => model.id === "iceman-contributor-free");
 
     expect(beam?.compat).toMatchObject({
       supportsStore: false,
@@ -101,6 +105,12 @@ describe("dual provider registration", () => {
     });
     expect(subq?.api).toBe("openai-responses");
     expect(subq?.compat).toMatchObject({ sessionAffinityFormat: "openai-nosession" });
+    expect(iceman?.compat).toMatchObject({
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: "max_tokens",
+      requiresReasoningContentOnAssistantMessages: true,
+    });
   });
 
   it("leaves opencode-free request headers untouched", () => {
@@ -120,12 +130,43 @@ describe("dual provider registration", () => {
     expect(headers).toEqual({});
   });
 
-  it("applies the latency overlay to bundled free models", () => {
-    const deepseek = initialFreeModels().find((model) => model.id === "deepseek-v4.1-flash-free");
+  it("applies the latency overlay and curated fallbacks to free models", () => {
+    const models = initialFreeModels();
+    const deepseek = models.find((model) => model.id === "deepseek-v4.1-flash-free");
+    const subq = models.find((model) => model.id === "subq-savant-1.4-free");
+    const tinsel = models.find((model) => model.id === "tinsel-alpha-free");
+    const iceman = models.find((model) => model.id === "iceman-free");
 
     expect(deepseek?.compat).toMatchObject({
       thinkingFormat: "deepseek",
       requiresReasoningContentOnAssistantMessages: true,
     });
+    expect(subq).toMatchObject({
+      id: "subq-savant-1.4-free",
+      contextWindow: 4_194_304,
+      reasoning: true,
+      compat: { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens" },
+    });
+    expect(tinsel).toMatchObject({ id: "tinsel-alpha-free", reasoning: true });
+    expect(iceman?.compat).toMatchObject({ requiresReasoningContentOnAssistantMessages: true });
+  });
+
+  it("registers /opencode-free command for status and session rotation", async () => {
+    const { pi, state } = createFakePi();
+
+    opencodeGoExtension(pi);
+
+    const cmd = state.commands.get("opencode-free");
+    expect(cmd).toBeDefined();
+
+    const notices: string[] = [];
+    const ctx = { ui: { notify: (msg: string) => notices.push(msg) } };
+
+    await cmd!.handler("status", ctx);
+    await cmd!.handler("rotate", ctx);
+
+    expect(notices[0]).toContain("OpenCode Free:");
+    expect(notices[0]).toContain("subq-savant-1.4-free");
+    expect(notices[1]).toContain("rotated session identity");
   });
 });

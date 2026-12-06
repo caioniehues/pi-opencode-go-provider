@@ -286,7 +286,7 @@ describe("opencode-free extension", () => {
     );
 
     expect(state.provider?.name).toBe(PROVIDER_ID);
-    expect(state.commands.size).toBe(0);
+    expect(state.commands.has("opencode-free")).toBe(true);
 
     const config = state.provider?.config;
     expect(config?.name).toBe("OpenCode Free");

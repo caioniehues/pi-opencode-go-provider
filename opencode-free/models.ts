@@ -127,6 +127,79 @@ export function stripTrailingSlashes(value: string): string {
 }
 
 /**
+ * Curated fallback metadata for live OpenCode free models not yet present in
+ * Pi's bundled catalog or pi.dev's overlay. Bundled and remote catalog entries
+ * always take precedence when available; these ensure live models like
+ * `subq-savant-1.4-free` and `tinsel-alpha-free` are never dropped.
+ */
+const CURATED_FREE_MODELS: readonly FreeChatModelConfig[] = [
+  {
+    id: "subq-savant-1.4-free",
+    name: "SubQ Savant 1.4 Free",
+    input: ["text", "image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 4_194_304,
+    maxTokens: 4_194_304,
+    reasoning: true,
+    thinkingLevelMap: {
+      off: null,
+      minimal: null,
+      low: "low",
+      medium: null,
+      high: "high",
+      xhigh: null,
+      max: "max",
+    },
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      supportsStrictMode: true,
+      maxTokensField: "max_tokens",
+    },
+  },
+  {
+    id: "tinsel-alpha-free",
+    name: "Tinsel Alpha Free",
+    input: ["text", "image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 1_048_576,
+    maxTokens: 131_072,
+    reasoning: true,
+    thinkingLevelMap: {
+      off: null,
+      minimal: null,
+      low: null,
+      medium: null,
+      high: null,
+      xhigh: null,
+      max: "max",
+    },
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      supportsStrictMode: true,
+      maxTokensField: "max_tokens",
+    },
+  },
+  {
+    id: "iceman-free",
+    name: "Iceman Free",
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 262_144,
+    maxTokens: 131_072,
+    reasoning: true,
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      supportsStrictMode: true,
+      maxTokensField: "max_tokens",
+      requiresReasoningContentOnAssistantMessages: true,
+    },
+  },
+];
+
+/**
  * Latency-optimal fallbacks for free models that ship without an explicit
  * thinking level map. Derived from the live gateway's reasoning capabilities;
  * bundled and catalog values win whenever they exist. Models without an
@@ -147,6 +220,11 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<
       xhigh: null,
       max: null,
     },
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: "max_tokens",
+    },
   },
   "nemotron-3.5-super-vl-free": {
     thinkingLevelMap: {
@@ -157,6 +235,11 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<
       high: "high",
       xhigh: "xhigh",
       max: null,
+    },
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: "max_tokens",
     },
   },
   "deepseek-v4.1-flash-free": {
@@ -170,6 +253,9 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<
       max: "max",
     },
     compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: "max_tokens",
       thinkingFormat: "deepseek",
       requiresReasoningContentOnAssistantMessages: true,
     },
@@ -184,6 +270,11 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<
       xhigh: "xhigh",
       max: "max",
     },
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: "max_tokens",
+    },
   },
   "flint-40b-free": {
     thinkingLevelMap: {
@@ -194,6 +285,11 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<
       high: "high",
       xhigh: "xhigh",
       max: "max",
+    },
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: "max_tokens",
     },
   },
   "subq-savant-1.4-free": {
@@ -206,6 +302,11 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<
       xhigh: null,
       max: "max",
     },
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: "max_tokens",
+    },
   },
   "tinsel-alpha-free": {
     thinkingLevelMap: {
@@ -216,6 +317,19 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<
       high: null,
       xhigh: null,
       max: "max",
+    },
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: "max_tokens",
+    },
+  },
+  "iceman-free": {
+    compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: "max_tokens",
+      requiresReasoningContentOnAssistantMessages: true,
     },
   },
 };
@@ -418,6 +532,10 @@ export async function discoverFreeModels(
 /** Indexes bundled free OpenAI chat and Responses models for chat translation. */
 function freeBuiltinModels(): Map<string, FreeChatModelConfig> {
   const models = new Map<string, FreeChatModelConfig>();
+
+  for (const curated of CURATED_FREE_MODELS) {
+    models.set(curated.id, { ...curated });
+  }
 
   for (const model of getBuiltinModels("opencode")) {
     if (!isSupportedFreeApi(model.api)) continue;
