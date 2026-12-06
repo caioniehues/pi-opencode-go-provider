@@ -50,6 +50,7 @@ import deprecatedData from "./deprecated-models.json" with { type: "json" };
 import fs from "fs";
 import path from "path";
 import { acquireModelSync, cacheChangedSinceLoad, markCacheLoaded, writeFileAtomic } from "./sync-policy.ts";
+import piOpencodeFree from "./opencode-free/index.ts";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -642,4 +643,6 @@ export default function (pi: ExtensionAPI) {
     setActiveMultiproviderService(undefined);
     usageController.shutdown();
   });
+
+  piOpencodeFree(pi);
 }

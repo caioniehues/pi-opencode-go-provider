@@ -71,15 +71,23 @@ function stubFetch(impl: () => Promise<Response> = async () => liveModelsRespons
 async function loadExtension() {
   vi.resetModules();
   const mod = await import("../index");
-  const handlers = new Map<string, (...args: any[]) => any>();
+  const handlers = new Map<string, Array<(...args: any[]) => any>>();
   const registrations: Array<{ models: Array<{ id: string }> }> = [];
   mod.default({
-    on: (event: string, handler: (...args: any[]) => any) => handlers.set(event, handler),
+    on: (event: string, handler: (...args: any[]) => any) => {
+      const list = handlers.get(event) ?? [];
+      list.push(handler);
+      handlers.set(event, list);
+    },
     registerProvider: (_id: string, config: any) => registrations.push(config),
     registerCommand: () => {},
   } as any);
   const getApiKeyForProvider = vi.fn(async (): Promise<string | undefined> => KEY);
-  const startSession = () => handlers.get("session_start")!({ type: "session_start" }, sessionCtx(getApiKeyForProvider));
+  const startSession = async () => {
+    for (const handler of handlers.get("session_start") ?? []) {
+      await handler({ type: "session_start" }, sessionCtx(getApiKeyForProvider));
+    }
+  };
   return { handlers, registrations, getApiKeyForProvider, startSession };
 }
 
@@ -97,7 +105,8 @@ describe("quiet startup sync", () => {
     await settle();
     expect(ext.getApiKeyForProvider).toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
-    expect(ext.registrations).toHaveLength(1);
+    // opencode-go registers once at load; the merged opencode-free provider is the second.
+    expect(ext.registrations).toHaveLength(2);
   });
 
   it("revalidates a stale cache once, hot-swaps the catalog and rewrites the cache", async () => {
@@ -133,7 +142,7 @@ describe("quiet startup sync", () => {
     await settle();
     expect(fetch).not.toHaveBeenCalled();
     expect(fs.existsSync(syncLockPath(cachePath))).toBe(false);
-    expect(ext.registrations).toHaveLength(1);
+    expect(ext.registrations).toHaveLength(2);
   });
 
   it("skips when another process holds the revalidation lock", async () => {
@@ -192,7 +201,7 @@ describe("quiet startup sync", () => {
     await expect(ext.startSession()).resolves.toBeUndefined();
     await settle();
     expect(fetch).not.toHaveBeenCalled();
-    expect(ext.registrations).toHaveLength(1);
+    expect(ext.registrations).toHaveLength(2);
   });
 
   it("does not await the network in session_start", async () => {

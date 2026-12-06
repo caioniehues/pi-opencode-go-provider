@@ -59,10 +59,14 @@ function stubFetch() {
 async function loadExtension(options: { hasUI?: boolean; key?: string | undefined } = {}) {
   vi.resetModules();
   const mod = await import("../index");
-  const handlers = new Map<string, (...args: any[]) => any>();
+  const handlers = new Map<string, Array<(...args: any[]) => any>>();
   const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
   mod.default({
-    on: (event: string, handler: (...args: any[]) => any) => handlers.set(event, handler),
+    on: (event: string, handler: (...args: any[]) => any) => {
+      const list = handlers.get(event) ?? [];
+      list.push(handler);
+      handlers.set(event, list);
+    },
     registerProvider: () => {},
     registerCommand: (name: string, command: any) => commands.set(name, command),
   } as any);
@@ -76,12 +80,12 @@ async function loadExtension(options: { hasUI?: boolean; key?: string | undefine
     modelRegistry: { getApiKeyForProvider: vi.fn(async () => key) },
     sessionManager: { getSessionId: () => "session-1" },
   };
-  shutdowns.push(() => handlers.get("session_shutdown")?.({ type: "session_shutdown" }, ctx));
+  shutdowns.push(() => (handlers.get("session_shutdown") ?? []).forEach((h) => h({ type: "session_shutdown" }, ctx)));
   return {
     ui,
     ctx,
-    startSession: () => handlers.get("session_start")!({ type: "session_start" }, ctx),
-    turnEnd: () => handlers.get("turn_end")!({ type: "turn_end" }, ctx),
+    startSession: () => (handlers.get("session_start") ?? []).forEach((h) => h({ type: "session_start" }, ctx)),
+    turnEnd: () => (handlers.get("turn_end") ?? []).forEach((h) => h({ type: "turn_end" }, ctx)),
     usageCommand: () => commands.get("opencode-go-usage")!.handler("", ctx),
   };
 }

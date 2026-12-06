@@ -220,5 +220,18 @@
       "thinkingFormat": "qwen",
       "maxTokensField": "max_tokens"
     }
+  },
+  "subq-savant-1.4-free": {
+    "api": "openai-responses",
+    "compat": {
+      "sessionAffinityFormat": "openai-nosession"
+    }
+  },
+  "beam-contributor": {
+    "compat": {
+      "supportsStore": false,
+      "supportsDeveloperRole": false,
+      "maxTokensField": "max_tokens"
+    }
   }
 }
