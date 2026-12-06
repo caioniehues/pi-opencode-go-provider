@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-ai/providers/all";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
+import { registerResponsesModelId } from "./stream.ts";
 import { isStringArray } from "./values.ts";
 
 /** Default OpenAI-compatible OpenCode inference endpoint. */
@@ -141,19 +142,6 @@ const CURATED_FREE_MODELS: readonly FreeChatModelConfig[] = [
     contextWindow: 4_194_304,
     maxTokens: 4_194_304,
     reasoning: true,
-    thinkingLevelMap: {
-      off: null,
-      minimal: "minimal",
-      low: "low",
-      medium: "medium",
-      high: "high",
-      xhigh: "xhigh",
-      max: "max",
-    },
-    promptCache: { short: 300 },
-    compat: {
-      sessionAffinityFormat: "openai-nosession",
-    },
   },
   {
     id: "tinsel-alpha-free",
@@ -163,21 +151,6 @@ const CURATED_FREE_MODELS: readonly FreeChatModelConfig[] = [
     contextWindow: 1_048_576,
     maxTokens: 131_072,
     reasoning: true,
-    thinkingLevelMap: {
-      off: null,
-      minimal: null,
-      low: null,
-      medium: null,
-      high: null,
-      xhigh: null,
-      max: "max",
-    },
-    compat: {
-      supportsStore: false,
-      supportsDeveloperRole: false,
-      supportsStrictMode: true,
-      maxTokensField: "max_tokens",
-    },
   },
   {
     id: "iceman-free",
@@ -187,19 +160,13 @@ const CURATED_FREE_MODELS: readonly FreeChatModelConfig[] = [
     contextWindow: 262_144,
     maxTokens: 131_072,
     reasoning: true,
-    compat: {
-      supportsStore: false,
-      supportsDeveloperRole: false,
-      supportsStrictMode: true,
-      maxTokensField: "max_tokens",
-      requiresReasoningContentOnAssistantMessages: true,
-    },
   },
 ];
 
 interface FreeModelLatencyOverlay {
-  api?: SupportedFreeApi;
   thinkingLevelMap?: FreeChatModelConfig["thinkingLevelMap"];
+  /** Verified thinking level map that must override stale upstream metadata. */
+  thinkingLevelMapOverride?: FreeChatModelConfig["thinkingLevelMap"];
   compat?: FreeChatModelConfig["compat"];
   /** Compat flags that must override upstream metadata (e.g. broken strict mode). */
   compatOverrides?: FreeChatModelConfig["compat"];
@@ -304,8 +271,9 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
   "subq-savant-1.4-free": {
     // Empirically verified: /chat/completions breaks tool results via OpenCode's translator;
     // stream.ts routes this model to native /responses while keeping ProviderConfig.api so Pi
-    // always dispatches through createFreeStream.
-    thinkingLevelMap: {
+    // always dispatches through createFreeStream. All 6 effort levels work (minimal ~558ms),
+    // and supportsDeveloperRole:false preserves 83% system-role prompt caching.
+    thinkingLevelMapOverride: {
       off: null,
       minimal: "minimal",
       low: "low",
@@ -316,6 +284,7 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
     },
     promptCache: { short: 300 },
     compatOverrides: {
+      supportsDeveloperRole: false,
       sessionAffinityFormat: "openai-nosession",
     },
   },
@@ -346,28 +315,26 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
 };
 
 /**
- * Fills a missing thinking level map, applies forced API/compat fixes, and
- * shallowly merges compat flags.
+ * Fills missing defaults and applies empirically-verified overrides (thinking
+ * levels, promptCache, and compat flags) so remote catalog refreshes cannot
+ * regress proven gateway fixes.
  */
 function applyLatencyDefaults(config: FreeChatModelConfig): FreeChatModelConfig {
   const overlay = FREE_MODEL_LATENCY_DEFAULTS[config.id];
 
   if (!overlay) return config;
 
-  const targetApi = overlay.api ?? config.api;
+  const thinkingLevelMap =
+    overlay.thinkingLevelMapOverride ?? config.thinkingLevelMap ?? overlay.thinkingLevelMap;
+  const promptCache = overlay.promptCache ?? config.promptCache;
+
   const updated: FreeChatModelConfig = {
     ...config,
-    ...(targetApi !== undefined ? { api: targetApi } : {}),
-    thinkingLevelMap: config.thinkingLevelMap ?? overlay.thinkingLevelMap,
-    ...(config.promptCache ?? overlay.promptCache
-      ? { promptCache: config.promptCache ?? overlay.promptCache }
-      : {}),
+    ...(thinkingLevelMap !== undefined ? { thinkingLevelMap } : {}),
+    ...(promptCache !== undefined ? { promptCache } : {}),
   };
 
-  if (targetApi === "openai-responses") {
-    updated.compat = overlay.compatOverrides ? { ...overlay.compatOverrides } : undefined;
-    if (!updated.compat) delete updated.compat;
-  } else if (overlay.compat || overlay.compatOverrides) {
+  if (overlay.compat || overlay.compatOverrides) {
     updated.compat = {
       ...overlay.compat,
       ...config.compat,
@@ -468,15 +435,15 @@ export function storedModelsFromConfigs(
   models: readonly FreeChatModelConfig[],
   providerId: string,
   baseUrl: string,
-): Model<SupportedFreeApi>[] {
+): Model<"openai-completions">[] {
   return models.map((config) => {
-    const api: SupportedFreeApi =
-      config.api === "openai-responses" ? "openai-responses" : "openai-completions";
-    const model: Model<SupportedFreeApi> = {
+    // Always persist as openai-completions so Pi routes every free model through
+    // ProviderConfig.streamSimple (which dispatches Responses models internally).
+    const model: Model<"openai-completions"> = {
       id: config.id,
       name: config.name,
       provider: providerId,
-      api,
+      api: "openai-completions",
       baseUrl,
       input: config.input,
       cost: config.cost,
@@ -565,7 +532,10 @@ function freeBuiltinModels(): Map<string, FreeChatModelConfig> {
 
     const config = fromModel(model);
 
-    if (model.api === "openai-responses") delete config.compat;
+    if (model.api === "openai-responses") {
+      registerResponsesModelId(model.id);
+      delete config.compat;
+    }
     models.set(model.id, config);
   }
 
@@ -603,7 +573,7 @@ function fromModel(model: Model<Api>): FreeChatModelConfig {
     reasoning: model.reasoning,
   };
 
-  if (model.api === "openai-responses") config.api = "openai-responses";
+  if (model.api === "openai-responses") registerResponsesModelId(model.id);
 
   if (model.thinkingLevelMap) config.thinkingLevelMap = model.thinkingLevelMap;
 
@@ -661,6 +631,8 @@ function configFromRemote(entry: RemoteCatalogEntry): FreeChatModelConfig | unde
     maxTokens: Math.floor(entry.maxTokens),
     reasoning: entry.reasoning,
   };
+
+  if (entry.api === "openai-responses") registerResponsesModelId(entry.id);
 
   if (entry.thinkingLevelMap) config.thinkingLevelMap = entry.thinkingLevelMap;
 

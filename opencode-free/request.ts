@@ -114,25 +114,33 @@ export function normalizeResponsesFunctionOutputs<T extends ResponsesRequestPayl
     }
 
     if (Array.isArray(output)) {
-      const texts: string[] = [];
-      let allText = true;
-      for (const part of output) {
-        if (typeof part === "string") {
-          texts.push(part);
-        } else if (part && typeof part === "object" && "text" in part && typeof (part as { text?: unknown }).text === "string") {
-          texts.push((part as { text: string }).text);
-        } else {
-          allText = false;
-          break;
-        }
-      }
-      if (allText) {
-        changed = true;
-        return { ...record, output: texts.join("\n") };
-      }
+      const serialized = output
+        .map((part) => {
+          if (typeof part === "string") return part;
+          if (part && typeof part === "object") {
+            const obj = part as Record<string, unknown>;
+            if (typeof obj.text === "string") return obj.text;
+            if (obj.type === "input_image" || obj.type === "image") return "[image]";
+            try {
+              return JSON.stringify(obj);
+            } catch {
+              return String(obj);
+            }
+          }
+          return part === null || part === undefined ? "" : String(part);
+        })
+        .filter((s) => s.length > 0)
+        .join("\n");
+      changed = true;
+      return { ...record, output: serialized };
     }
 
-    return item;
+    changed = true;
+    try {
+      return { ...record, output: JSON.stringify(output) };
+    } catch {
+      return { ...record, output: String(output) };
+    }
   });
 
   return changed ? { ...payload, input: nextInput } : payload;

@@ -33,6 +33,35 @@ const MAX_REQUEST_INPUT_TOKENS = 60_000;
 /** Maximum splitting depth before a truncated segment is rejected. */
 const MAX_SPLIT_DEPTH = 3;
 
+/** Bounded concurrency for independent segment summaries and digest merges. */
+const MAX_COMPACTION_CONCURRENCY = 3;
+
+/** Runs async work over items with bounded concurrency, preserving input order. */
+async function mapConcurrent<T, R>(
+  items: readonly T[],
+  limit: number,
+  signal: AbortSignal,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  const worker = async (): Promise<void> => {
+    while (nextIndex < items.length) {
+      signal.throwIfAborted();
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await fn(items[index]!, index);
+    }
+  };
+
+  const workerCount = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  return results;
+}
+
 const STATUS_KEY = "opencode-free-compaction";
 
 const BRANCH_STATUS_KEY = "opencode-free-branch-summary";
@@ -669,28 +698,37 @@ async function mergeDigests(
 
   if (batches.length === level.length) return { level, usage };
 
+  const batchResults = await mapConcurrent(
+    batches,
+    MAX_COMPACTION_CONCURRENCY,
+    signal,
+    async (batch) => {
+      if (batch.length === 1) {
+        return { texts: [batch[0]!], usage: emptyUsage() };
+      }
+
+      const result = await callModel(
+        context,
+        model,
+        MERGE_SYSTEM_PROMPT,
+        `<digests>\n${batch.join("\n\n---\n\n")}\n</digests>\n\nMerge these digests of consecutive conversation segments into one dense digest. Keep every distinct fact, file path, command, error message, and decision. Remove repetition. Stay under 600 words.`,
+        signal,
+      );
+
+      // A merge that stopped at the cap drops facts silently, so keep its inputs instead.
+      return {
+        texts: result.truncated ? batch : [result.text],
+        usage: result.usage,
+      };
+    },
+  );
+
   const merged: string[] = [];
   let accumulated = usage;
 
-  for (const batch of batches) {
-    if (batch.length === 1) {
-      merged.push(batch[0]!);
-      continue;
-    }
-
-    const result = await callModel(
-      context,
-      model,
-      MERGE_SYSTEM_PROMPT,
-      `<digests>\n${batch.join("\n\n---\n\n")}\n</digests>\n\nMerge these digests of consecutive conversation segments into one dense digest. Keep every distinct fact, file path, command, error message, and decision. Remove repetition. Stay under 600 words.`,
-      signal,
-    );
-
-    accumulated = addUsage(accumulated, result.usage);
-
-    // A merge that stopped at the cap drops facts silently, so keep its inputs instead.
-    if (result.truncated) merged.push(...batch);
-    else merged.push(result.text);
+  for (const item of batchResults) {
+    accumulated = addUsage(accumulated, item.usage);
+    merged.push(...item.texts);
   }
 
   return { level: merged, usage: accumulated };
@@ -857,22 +895,28 @@ export function createChunkedCompactionHandler(
       let summary = preparation.previousSummary ?? "No prior history.";
 
       if (segments.length > 0) {
+        const segmentResults = await mapConcurrent(
+          segments,
+          MAX_COMPACTION_CONCURRENCY,
+          signal,
+          (segment, index) =>
+            summarizeMessages(
+              context,
+              model,
+              segment,
+              segmentPrompt,
+              `segment ${index + 1} of ${segments.length}`,
+              signal,
+              budget,
+              0,
+              emptyUsage(),
+            ),
+        );
+
         const digests: string[] = [];
 
-        for (const [index, segment] of segments.entries()) {
-          const digest = await summarizeMessages(
-            context,
-            model,
-            segment,
-            segmentPrompt,
-            `segment ${index + 1} of ${segments.length}`,
-            signal,
-            budget,
-            0,
-            usage,
-          );
-
-          usage = digest.usage;
+        for (const digest of segmentResults) {
+          usage = addUsage(usage, digest.usage);
 
           if (digest.text) digests.push(digest.text);
         }
@@ -1052,22 +1096,28 @@ export function createBranchSummaryHandler(
         `summarizing branch in ${segments.length} ${segments.length === 1 ? "segment" : "segments"}`,
       );
 
+      const segmentResults = await mapConcurrent(
+        segments,
+        MAX_COMPACTION_CONCURRENCY,
+        signal,
+        (segment, index) =>
+          summarizeMessages(
+            context,
+            model,
+            segment,
+            segmentPrompt,
+            `branch part ${index + 1} of ${segments.length}`,
+            signal,
+            budget,
+            0,
+            emptyUsage(),
+          ),
+      );
+
       const digests: string[] = [];
 
-      for (const [index, segment] of segments.entries()) {
-        const digest = await summarizeMessages(
-          context,
-          model,
-          segment,
-          segmentPrompt,
-          `branch part ${index + 1} of ${segments.length}`,
-          signal,
-          budget,
-          0,
-          usage,
-        );
-
-        usage = digest.usage;
+      for (const digest of segmentResults) {
+        usage = addUsage(usage, digest.usage);
 
         if (digest.text) digests.push(digest.text);
       }

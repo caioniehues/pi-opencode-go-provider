@@ -159,7 +159,7 @@ describe("dual provider registration", () => {
         max: "max",
       },
       promptCache: { short: 300 },
-      compat: { sessionAffinityFormat: "openai-nosession" },
+      compat: { supportsDeveloperRole: false, sessionAffinityFormat: "openai-nosession" },
     });
     expect(tinsel).toMatchObject({ id: "tinsel-alpha-free", reasoning: true });
     expect(iceman?.compat).toMatchObject({ requiresReasoningContentOnAssistantMessages: true });
@@ -185,6 +185,14 @@ describe("dual provider registration", () => {
           call_id: "call_2",
           output: null,
         },
+        {
+          type: "function_call_output",
+          call_id: "call_3",
+          output: [
+            { type: "input_text", text: "screenshot:" },
+            { type: "input_image", image_url: "data:image/png;base64,AAA" },
+          ],
+        },
       ],
     });
 
@@ -196,6 +204,7 @@ describe("dual provider registration", () => {
       { role: "user", content: [{ type: "input_text", text: "read a" }] },
       { type: "function_call_output", call_id: "call_1", output: "line 1\nline 2" },
       { type: "function_call_output", call_id: "call_2", output: "" },
+      { type: "function_call_output", call_id: "call_3", output: "screenshot:\n[image]" },
     ]);
 
     const untouched = normalizeResponsesFunctionOutputs({

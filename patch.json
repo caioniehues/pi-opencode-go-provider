@@ -233,6 +233,7 @@
       "max": "max"
     },
     "compat": {
+      "supportsDeveloperRole": false,
       "sessionAffinityFormat": "openai-nosession"
     }
   },

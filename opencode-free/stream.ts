@@ -20,7 +20,17 @@ import {
  * them through our custom `streamSimple` (headers, TLS ciphers, quota handling, payload
  * normalization), which then delegates to `openAIResponsesApi()`.
  */
-export const RESPONSES_MODEL_IDS: ReadonlySet<string> = new Set(["subq-savant-1.4-free"]);
+const RESPONSES_MODEL_IDS = new Set<string>(["subq-savant-1.4-free"]);
+
+/** Marks a free model id for native Responses API dispatch inside `createFreeStream`. */
+export function registerResponsesModelId(id: string): void {
+  RESPONSES_MODEL_IDS.add(id);
+}
+
+/** Returns whether a free model id is routed via the OpenAI Responses API. */
+export function isResponsesModelId(id: string): boolean {
+  return RESPONSES_MODEL_IDS.has(id);
+}
 
 /**
  * Delegates protocol handling and retries to Pi while normalizing every provider call.
@@ -58,8 +68,7 @@ export function createFreeStream(
         let quotaMessage: string | undefined;
         let syntheticTool = false;
 
-        const isResponses =
-          model.api === "openai-responses" || RESPONSES_MODEL_IDS.has(model.id);
+        const isResponses = model.api === "openai-responses" || isResponsesModelId(model.id);
         const fetchWithQuota: typeof fetch = async (input, init) => {
           const response = await (options?.fetch ?? fetcher)(input, init);
           quotaMessage =
