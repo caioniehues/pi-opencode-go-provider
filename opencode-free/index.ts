@@ -100,9 +100,11 @@ export function registerOpencodeFree(
     refreshModels: async (context) => refreshModels(context, dependencies, sessionId, refreshState),
   };
 
+  const maxConcurrency = compactionConcurrencyFromEnv();
+
   pi.registerProvider(PROVIDER_ID, config);
-  registerChunkedCompaction(pi, PROVIDER_ID);
-  registerBranchSummary(pi, PROVIDER_ID);
+  registerChunkedCompaction(pi, PROVIDER_ID, { maxConcurrency });
+  registerBranchSummary(pi, PROVIDER_ID, { maxConcurrency });
 
   if (typeof pi.registerCommand === "function") {
     pi.registerCommand("opencode-free", {
@@ -242,6 +244,16 @@ function isRecent(timestamp: number | undefined, now: number, ttl: number): bool
     timestamp <= now &&
     now - timestamp < ttl
   );
+}
+
+/**
+ * Reads PI_OPENCODE_FREE_COMPACTION_CONCURRENCY, clamped to 1..8. An invalid or
+ * absent value returns undefined so the compaction handler keeps its default.
+ */
+function compactionConcurrencyFromEnv(): number | undefined {
+  const value = Number(process.env.PI_OPENCODE_FREE_COMPACTION_CONCURRENCY);
+
+  return Number.isInteger(value) && value >= 1 && value <= 8 ? value : undefined;
 }
 
 /**

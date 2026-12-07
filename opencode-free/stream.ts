@@ -6,6 +6,7 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { applyClientHeaders, buildClientHeaders } from "./client-headers.ts";
+import { isResponsesWireModel } from "./models.ts";
 import { isFreeUsageLimitMessage, usageLimitMessage } from "./quota.ts";
 import {
   isProviderRequestPayload,
@@ -20,18 +21,6 @@ import {
  * them through our custom `streamSimple` (headers, TLS ciphers, quota handling, payload
  * normalization), which then delegates to `openAIResponsesApi()`.
  */
-const RESPONSES_MODEL_IDS = new Set<string>(["subq-savant-1.4-free"]);
-
-/** Marks a free model id for native Responses API dispatch inside `createFreeStream`. */
-export function registerResponsesModelId(id: string): void {
-  RESPONSES_MODEL_IDS.add(id);
-}
-
-/** Returns whether a free model id is routed via the OpenAI Responses API. */
-export function isResponsesModelId(id: string): boolean {
-  return RESPONSES_MODEL_IDS.has(id);
-}
-
 /**
  * Delegates protocol handling and retries to Pi while normalizing every provider call.
  * Resolves the client identity for each call and normalizes recognized payloads after
@@ -68,7 +57,8 @@ export function createFreeStream(
         let quotaMessage: string | undefined;
         let syntheticTool = false;
 
-        const isResponses = model.api === "openai-responses" || isResponsesModelId(model.id);
+        const isResponses =
+          model.api === "openai-responses" || isResponsesWireModel(model.id);
         const fetchWithQuota: typeof fetch = async (input, init) => {
           const response = await (options?.fetch ?? fetcher)(input, init);
           quotaMessage =

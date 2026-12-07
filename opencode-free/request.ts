@@ -90,10 +90,9 @@ export function isResponsesRequestPayload(value: unknown): value is ResponsesReq
 }
 
 /**
- * Flattens array `function_call_output.output` items to plain strings when they
- * contain only text parts (and normalizes null/undefined to `""`). Required by
- * SubQ Savant 1.4 Free's Responses validator, which rejects array tool outputs
- * with `input/N/output: must be string`.
+ * Converts every `function_call_output` and `custom_tool_call_output.output`
+ * item to a plain string. SubQ Savant 1.4 Free's Responses validator rejects
+ * structured tool outputs with `input/N/output: must be string`.
  */
 export function normalizeResponsesFunctionOutputs<T extends ResponsesRequestPayload>(payload: T): T {
   if (!Array.isArray(payload.input)) return payload;
@@ -103,47 +102,56 @@ export function normalizeResponsesFunctionOutputs<T extends ResponsesRequestPayl
   const nextInput = payload.input.map((item) => {
     if (item === null || typeof item !== "object" || !("type" in item)) return item;
     const record = item as Record<string, unknown>;
-    if (record.type !== "function_call_output") return item;
+
+    if (record.type !== "function_call_output" && record.type !== "custom_tool_call_output") {
+      return item;
+    }
 
     const output = record.output;
     if (typeof output === "string") return item;
 
-    if (output === null || output === undefined) {
-      changed = true;
-      return { ...record, output: "" };
-    }
-
-    if (Array.isArray(output)) {
-      const serialized = output
-        .map((part) => {
-          if (typeof part === "string") return part;
-          if (part && typeof part === "object") {
-            const obj = part as Record<string, unknown>;
-            if (typeof obj.text === "string") return obj.text;
-            if (obj.type === "input_image" || obj.type === "image") return "[image]";
-            try {
-              return JSON.stringify(obj);
-            } catch {
-              return String(obj);
-            }
-          }
-          return part === null || part === undefined ? "" : String(part);
-        })
-        .filter((s) => s.length > 0)
-        .join("\n");
-      changed = true;
-      return { ...record, output: serialized };
-    }
-
     changed = true;
-    try {
-      return { ...record, output: JSON.stringify(output) };
-    } catch {
-      return { ...record, output: String(output) };
-    }
+    return { ...record, output: toolOutputText(output) };
   });
 
   return changed ? { ...payload, input: nextInput } : payload;
+}
+
+/** Renders one tool-output part as text, replacing binary image parts with a marker. */
+function toolOutputPartText(part: unknown): string {
+  if (typeof part === "string") return part;
+
+  if (part !== null && typeof part === "object") {
+    const record = part as Record<string, unknown>;
+
+    if (typeof record.text === "string") return record.text;
+
+    if (
+      record.type === "input_image" ||
+      record.type === "image" ||
+      record.image_url !== undefined
+    ) {
+      return "[image]";
+    }
+
+    try {
+      return JSON.stringify(record);
+    } catch {
+      return String(record);
+    }
+  }
+
+  return part === null || part === undefined ? "" : String(part);
+}
+
+/** Renders any tool output shape as the string the gateway requires. */
+function toolOutputText(output: unknown): string {
+  return Array.isArray(output)
+    ? output
+        .map(toolOutputPartText)
+        .filter((text) => text.length > 0)
+        .join("\n")
+    : toolOutputPartText(output);
 }
 
 /** Apply OpenCode Free's streaming, environment, tool, and tool-output requirements to Responses payloads. */

@@ -29,6 +29,7 @@ interface Call {
   /** The extension leaves the answer cap to Pi, so no request carries one. */
   carriesCap: boolean;
   reasoning: boolean;
+  signal: AbortSignal;
 }
 
 interface Harness {
@@ -40,7 +41,10 @@ interface Harness {
   event: CompactionEvent;
 }
 
-type Responder = (call: Call, index: number) => CompactionResponse | Error;
+type Responder = (
+  call: Call,
+  index: number,
+) => CompactionResponse | Error | Promise<CompactionResponse | Error>;
 
 const USAGE: Usage = {
   input: 100,
@@ -93,6 +97,7 @@ function createHarness(options: {
   reserveTokens?: number;
   previousSummary?: string;
   turnPrefixList?: CompactionPreparation["turnPrefixMessages"];
+  maxConcurrency?: number;
 }): Harness {
   const calls: Call[] = [];
   const notifications: string[] = [];
@@ -117,11 +122,12 @@ function createHarness(options: {
         prompt: request.prompt,
         carriesCap: "maxTokens" in request,
         reasoning: "reasoning" in request,
+        signal: request.signal,
       };
 
       calls.push(call);
 
-      const outcome = respond(call, calls.length - 1);
+      const outcome = await respond(call, calls.length - 1);
 
       if (outcome instanceof Error) throw outcome;
 
@@ -154,7 +160,7 @@ function createHarness(options: {
     calls,
     notifications,
     statuses,
-    handler: createChunkedCompactionHandler(PROVIDER_ID),
+    handler: createChunkedCompactionHandler(PROVIDER_ID, options.maxConcurrency),
     context,
     event,
   };
@@ -725,5 +731,103 @@ describe("segmented compaction", () => {
 
     expect(result).toBeUndefined();
     expect(requests).toBe(0);
+  });
+});
+
+describe("bounded compaction concurrency", () => {
+  it("runs independent segment summaries concurrently up to the limit", async () => {
+    let active = 0;
+    let peak = 0;
+
+    const harness = createHarness({
+      contextWindow: 40_000,
+      respond: async (call) => {
+        if (!call.prompt.startsWith("<conversation>")) {
+          return response(isCheckpointRequest(call) ? CHECKPOINT : "MERGED", "stop");
+        }
+
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active -= 1;
+
+        return response(`DIGEST-${call.prompt.length}`, "stop");
+      },
+    });
+
+    await harness.handler(harness.event, harness.context);
+
+    expect(peak).toBe(3);
+  });
+
+  it("aborts in-flight sibling summaries when one segment fails", async () => {
+    let started = 0;
+    let aborted = 0;
+
+    const harness = createHarness({
+      contextWindow: 40_000,
+      respond: (call) => {
+        if (!call.prompt.startsWith("<conversation>")) {
+          return response(isCheckpointRequest(call) ? CHECKPOINT : "MERGED", "stop");
+        }
+
+        started += 1;
+        const fails = started === 1;
+
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            if (fails) {
+              reject(new Error("gateway unavailable"));
+              return;
+            }
+
+            resolve(response(`DIGEST-${started}`, "stop"));
+          }, 20);
+
+          if (fails) return;
+
+          call.signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              aborted += 1;
+              reject(new Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+
+    await expect(harness.handler(harness.event, harness.context)).resolves.toBeUndefined();
+
+    expect(started).toBe(3);
+    expect(aborted).toBe(2);
+  });
+
+  it("respects a configured concurrency limit", async () => {
+    let active = 0;
+    let peak = 0;
+
+    const harness = createHarness({
+      contextWindow: 40_000,
+      maxConcurrency: 1,
+      respond: async (call) => {
+        if (!call.prompt.startsWith("<conversation>")) {
+          return response(isCheckpointRequest(call) ? CHECKPOINT : "MERGED", "stop");
+        }
+
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        active -= 1;
+
+        return response(`DIGEST-${call.prompt.length}`, "stop");
+      },
+    });
+
+    await harness.handler(harness.event, harness.context);
+
+    expect(peak).toBe(1);
   });
 });

@@ -9,6 +9,7 @@ import {
   discoverFreeModels,
   discoverFreeModelsWithStatus,
   initialFreeModels,
+  isResponsesWireModel,
   storedModelsFromConfigs,
   type FreeChatModelConfig,
 } from "../../opencode-free/models";
@@ -606,5 +607,12 @@ describe("free model discovery", () => {
           .toEqual({ status: kind === "timeout" ? "timeout" : "aborted" });
       }
     });
+  });
+});
+
+describe("free model wire routing", () => {
+  it("routes only curated Responses models through the Responses adapter", () => {
+    expect(isResponsesWireModel("subq-savant-1.4-free")).toBe(true);
+    expect(isResponsesWireModel("tinsel-alpha-free")).toBe(false);
   });
 });

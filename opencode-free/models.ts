@@ -11,7 +11,6 @@ import {
 } from "@earendil-works/pi-ai/providers/all";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
-import { registerResponsesModelId } from "./stream.ts";
 import { isStringArray } from "./values.ts";
 
 /** Default OpenAI-compatible OpenCode inference endpoint. */
@@ -171,6 +170,8 @@ interface FreeModelLatencyOverlay {
   /** Compat flags that must override upstream metadata (e.g. broken strict mode). */
   compatOverrides?: FreeChatModelConfig["compat"];
   promptCache?: FreeChatModelConfig["promptCache"];
+  /** Wire protocol used inside the free stream adapter, independent of dispatch. */
+  wireApi?: "openai-responses";
 }
 
 /**
@@ -273,6 +274,7 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
     // stream.ts routes this model to native /responses while keeping ProviderConfig.api so Pi
     // always dispatches through createFreeStream. All 6 effort levels work (minimal ~558ms),
     // and supportsDeveloperRole:false preserves 83% system-role prompt caching.
+    wireApi: "openai-responses",
     thinkingLevelMapOverride: {
       off: null,
       minimal: "minimal",
@@ -343,6 +345,16 @@ function applyLatencyDefaults(config: FreeChatModelConfig): FreeChatModelConfig 
   }
 
   return updated;
+}
+
+/**
+ * Returns whether a free model uses the OpenAI Responses wire protocol.
+ *
+ * Every free model is registered as `openai-completions`, so this decides the
+ * protocol inside the free stream adapter. The overlay is the single source.
+ */
+export function isResponsesWireModel(id: string): boolean {
+  return FREE_MODEL_LATENCY_DEFAULTS[id]?.wireApi === "openai-responses";
 }
 
 /**
@@ -533,7 +545,6 @@ function freeBuiltinModels(): Map<string, FreeChatModelConfig> {
     const config = fromModel(model);
 
     if (model.api === "openai-responses") {
-      registerResponsesModelId(model.id);
       delete config.compat;
     }
     models.set(model.id, config);
@@ -572,8 +583,6 @@ function fromModel(model: Model<Api>): FreeChatModelConfig {
     maxTokens: model.maxTokens,
     reasoning: model.reasoning,
   };
-
-  if (model.api === "openai-responses") registerResponsesModelId(model.id);
 
   if (model.thinkingLevelMap) config.thinkingLevelMap = model.thinkingLevelMap;
 
@@ -631,8 +640,6 @@ function configFromRemote(entry: RemoteCatalogEntry): FreeChatModelConfig | unde
     maxTokens: Math.floor(entry.maxTokens),
     reasoning: entry.reasoning,
   };
-
-  if (entry.api === "openai-responses") registerResponsesModelId(entry.id);
 
   if (entry.thinkingLevelMap) config.thinkingLevelMap = entry.thinkingLevelMap;
 

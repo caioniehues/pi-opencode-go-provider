@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   isProviderRequestPayload,
   normalizeFreeRequestPayload,
+  normalizeResponsesFunctionOutputs,
   type ProviderRequestPayload,
 } from "../../opencode-free/request";
 
@@ -78,6 +79,41 @@ describe("free-tier request normalization", () => {
     expect(isProviderRequestPayload({ model: "x", messages: "invalid" })).toBe(false);
     expect(isProviderRequestPayload({ model: "x", messages: {} })).toBe(false);
     expect(isProviderRequestPayload({ model: "x", messages: [] })).toBe(true);
+  });
+});
+
+describe("Responses tool output normalization", () => {
+  it("stringifies every tool output shape", () => {
+    const payload = {
+      model: "subq-savant-1.4-free",
+      input: [
+        {
+          type: "function_call_output",
+          call_id: "f1",
+          output: [
+            { type: "input_text", text: "ok" },
+            { type: "input_image", image_url: "data:image/png;base64,AAA" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,BBB" } },
+          ],
+        },
+        {
+          type: "custom_tool_call_output",
+          call_id: "c1",
+          output: [{ type: "input_text", text: "custom" }],
+        },
+        { type: "function_call_output", call_id: "f2", output: { type: "input_text", text: "bare" } },
+        { type: "function_call_output", call_id: "f3", output: 42 },
+      ],
+    };
+
+    const result = normalizeResponsesFunctionOutputs(payload);
+
+    expect(result.input).toEqual([
+      { type: "function_call_output", call_id: "f1", output: "ok\n[image]\n[image]" },
+      { type: "custom_tool_call_output", call_id: "c1", output: "custom" },
+      { type: "function_call_output", call_id: "f2", output: "bare" },
+      { type: "function_call_output", call_id: "f3", output: "42" },
+    ]);
   });
 });
 

@@ -41,23 +41,43 @@ async function mapConcurrent<T, R>(
   items: readonly T[],
   limit: number,
   signal: AbortSignal,
-  fn: (item: T, index: number) => Promise<R>,
+  fn: (item: T, index: number, signal: AbortSignal) => Promise<R>,
 ): Promise<R[]> {
   if (items.length === 0) return [];
+
   const results = new Array<R>(items.length);
+  const controller = new AbortController();
+  const combined = AbortSignal.any([signal, controller.signal]);
   let nextIndex = 0;
+  let failed = false;
+  let failure: unknown;
 
   const worker = async (): Promise<void> => {
     while (nextIndex < items.length) {
-      signal.throwIfAborted();
+      if (combined.aborted) return;
+
       const index = nextIndex;
       nextIndex += 1;
-      results[index] = await fn(items[index]!, index);
+
+      try {
+        results[index] = await fn(items[index]!, index, combined);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+
+        controller.abort(error);
+        return;
+      }
     }
   };
 
-  const workerCount = Math.min(limit, items.length);
+  const workerCount = Math.max(1, Math.min(limit, items.length));
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  if (failed) throw failure;
+  signal.throwIfAborted();
 
   return results;
 }
@@ -324,6 +344,8 @@ export interface BranchResult {
 export interface ChunkedCompactionDependencies {
   /** Routing identifier for one-off summary requests; defaults to a random UUID. */
   createSessionId?: () => string;
+  /** Maximum concurrent summary requests; defaults to the handler's own default. */
+  maxConcurrency?: number;
 }
 
 interface ModelResult {
@@ -612,6 +634,7 @@ async function reduceDigests(
   signal: AbortSignal,
   usage: Usage,
   spec: SummarySpec,
+  maxConcurrency: number,
 ): Promise<{ text: string; usage: Usage; truncated?: boolean }> {
   const focus = customInstructions ? `\n\nAdditional focus: ${customInstructions}` : "";
 
@@ -623,7 +646,15 @@ async function reduceDigests(
   let accumulated = usage;
 
   while (level.length > 1) {
-    const reduced = await mergeDigests(context, model, level, budgetTokens, signal, accumulated);
+    const reduced = await mergeDigests(
+      context,
+      model,
+      level,
+      budgetTokens,
+      signal,
+      accumulated,
+      maxConcurrency,
+    );
 
     accumulated = reduced.usage;
 
@@ -693,6 +724,7 @@ async function mergeDigests(
   budgetTokens: number,
   signal: AbortSignal,
   usage: Usage,
+  maxConcurrency: number,
 ): Promise<{ level: string[]; usage: Usage }> {
   const batches = batchByBudget(level, budgetTokens);
 
@@ -700,9 +732,9 @@ async function mergeDigests(
 
   const batchResults = await mapConcurrent(
     batches,
-    MAX_COMPACTION_CONCURRENCY,
+    maxConcurrency,
     signal,
-    async (batch) => {
+    async (batch, _index, workerSignal) => {
       if (batch.length === 1) {
         return { texts: [batch[0]!], usage: emptyUsage() };
       }
@@ -712,7 +744,7 @@ async function mergeDigests(
         model,
         MERGE_SYSTEM_PROMPT,
         `<digests>\n${batch.join("\n\n---\n\n")}\n</digests>\n\nMerge these digests of consecutive conversation segments into one dense digest. Keep every distinct fact, file path, command, error message, and decision. Remove repetition. Stay under 600 words.`,
-        signal,
+        workerSignal,
       );
 
       // A merge that stopped at the cap drops facts silently, so keep its inputs instead.
@@ -833,10 +865,12 @@ function previousFileLists(
  * instead, deferring to Pi's native compaction whenever one request has room.
  *
  * @param providerId - Provider whose compaction requests this handler takes over
+ * @param maxConcurrency - Maximum concurrent summary requests; defaults to three
  * @returns A handler that returns a compaction, cancels, or defers to Pi
  */
 export function createChunkedCompactionHandler(
   providerId: string,
+  maxConcurrency: number = MAX_COMPACTION_CONCURRENCY,
 ): (
   event: CompactionEvent,
   context: CompactionContext,
@@ -897,16 +931,16 @@ export function createChunkedCompactionHandler(
       if (segments.length > 0) {
         const segmentResults = await mapConcurrent(
           segments,
-          MAX_COMPACTION_CONCURRENCY,
+          maxConcurrency,
           signal,
-          (segment, index) =>
+          (segment, index, workerSignal) =>
             summarizeMessages(
               context,
               model,
               segment,
               segmentPrompt,
               `segment ${index + 1} of ${segments.length}`,
-              signal,
+              workerSignal,
               budget,
               0,
               emptyUsage(),
@@ -940,6 +974,7 @@ export function createChunkedCompactionHandler(
           signal,
           usage,
           COMPACTION_SPEC,
+          maxConcurrency,
         );
 
         usage = checkpoint.usage;
@@ -1036,6 +1071,7 @@ export function createChunkedCompactionHandler(
  */
 export function createBranchSummaryHandler(
   providerId: string,
+  maxConcurrency: number = MAX_COMPACTION_CONCURRENCY,
 ): (event: BranchEvent, context: CompactionContext) => Promise<BranchResult | undefined> {
   return async (event, context) => {
     if (context.model?.provider !== providerId) return undefined;
@@ -1098,16 +1134,16 @@ export function createBranchSummaryHandler(
 
       const segmentResults = await mapConcurrent(
         segments,
-        MAX_COMPACTION_CONCURRENCY,
+        maxConcurrency,
         signal,
-        (segment, index) =>
+        (segment, index, workerSignal) =>
           summarizeMessages(
             context,
             model,
             segment,
             segmentPrompt,
             `branch part ${index + 1} of ${segments.length}`,
-            signal,
+            workerSignal,
             budget,
             0,
             emptyUsage(),
@@ -1141,6 +1177,7 @@ export function createBranchSummaryHandler(
         signal,
         usage,
         spec,
+        maxConcurrency,
       );
 
       usage = reduced.usage;
@@ -1255,7 +1292,7 @@ export function registerChunkedCompaction(
   providerId: string,
   dependencies: ChunkedCompactionDependencies = {},
 ): void {
-  const handler = createChunkedCompactionHandler(providerId);
+  const handler = createChunkedCompactionHandler(providerId, dependencies.maxConcurrency);
   const createSessionId = dependencies.createSessionId ?? (() => uuidv7());
 
   pi.on("session_before_compact", async (event, context) => {
@@ -1279,7 +1316,7 @@ export function registerBranchSummary(
   providerId: string,
   dependencies: ChunkedCompactionDependencies = {},
 ): void {
-  const handler = createBranchSummaryHandler(providerId);
+  const handler = createBranchSummaryHandler(providerId, dependencies.maxConcurrency);
   const createSessionId = dependencies.createSessionId ?? (() => uuidv7());
 
   pi.on("session_before_tree", async (event, context) => {
