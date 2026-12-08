@@ -198,7 +198,13 @@ describe("dual provider registration", () => {
 
     expect(normalized.stream).toBe(true);
     expect(normalized.tool_choice).toBeUndefined();
-    expect(normalized.tools).toEqual([{ type: "function", name: "read" }]);
+    expect(normalized.tools).toEqual([
+      {
+        type: "function",
+        name: "read",
+        parameters: { type: "object", properties: {} },
+      },
+    ]);
     expect(normalized.instructions).toContain("<env>\n Working directory: /tmp/work\n</env>");
     expect(normalized.input).toEqual([
       { role: "user", content: [{ type: "input_text", text: "read a" }] },

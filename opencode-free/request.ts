@@ -166,7 +166,13 @@ export function normalizeFreeResponsesPayload(
   if (isNoneToolChoice(payload.tool_choice)) delete normalized.tool_choice;
 
   if (!payload.tools?.length) {
-    normalized.tools = [{ type: "function", name: "read" }];
+    normalized.tools = [
+      {
+        type: "function",
+        name: "read",
+        parameters: { type: "object", properties: {} },
+      },
+    ];
   }
 
   // Extract any <cwd> path from input instruction items if instructions omits it,

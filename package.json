@@ -7,11 +7,12 @@
   "scripts": {
     "clean": "echo 'nothing to clean'",
     "build": "echo 'nothing to build'",
-    "check": "npm run typecheck && npm run test && node scripts/test-pi-compat.mjs",
+    "check": "npm run typecheck && npm run test && node scripts/check-free-payloads.mjs && node scripts/test-pi-compat.mjs",
     "update-models": "node scripts/update-models.js",
     "test": "node --test 'tests/!(sync-policy|quiet-startup-sync|usage-sync).test.ts' && vitest run",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.vitest.json",
-    "test:pi": "node scripts/test-pi-compat.mjs"
+    "test:pi": "node scripts/test-pi-compat.mjs",
+    "check:free:live": "node scripts/live-free-matrix.mjs"
   },
   "keywords": [
     "pi",

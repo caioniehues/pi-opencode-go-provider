@@ -64,6 +64,7 @@ interface ThinkingLevelMapValue {
 interface JsonModel {
   id: string;
   name: string;
+  type?: "chat";
   api?: Api;
   baseUrl?: string;
   reasoning: boolean;
@@ -188,8 +189,24 @@ const NPM_TO_API: Record<string, { api: Api; baseUrl: string }> = {
 };
 const DEFAULT_API: { api: Api; baseUrl: string } = { api: "openai-completions", baseUrl: "https://opencode.ai/zen/go/v1" };
 
-/** Transform a model from the opencode-go /v1/models API. Returns minimal data. */
-function transformApiModel(apiModel: any): JsonModel {
+/** Reads both the live nested pricing shape and older flat cache entries. */
+function liveModelCost(apiModel: any): JsonModel["cost"] {
+  const text = apiModel.cost?.text ?? apiModel.cost;
+  const write = text?.input?.cache?.write;
+
+  return {
+    input: text?.input?.price ?? apiModel.cost?.input ?? 0,
+    output: text?.output?.price ?? apiModel.cost?.output ?? 0,
+    cacheRead: text?.input?.cache?.read ?? apiModel.cost?.cacheRead ?? apiModel.cost?.cache_read ?? 0,
+    cacheWrite: write?.["30m"] ?? write?.["12h"] ?? apiModel.cost?.cacheWrite ?? apiModel.cost?.cache_write ?? 0,
+  };
+}
+
+/** Transform a chat model from the opencode-go /v1/models API. Returns minimal data. */
+function transformApiModel(apiModel: any): JsonModel | undefined {
+  // Decision and embedding models are not chat models and fail on chat-completions.
+  if ((apiModel.type ?? "chat") !== "chat") return undefined;
+
   const npm = apiModel.provider?.npm;
   const { api, baseUrl } = (npm && NPM_TO_API[npm]) || DEFAULT_API;
   const rawInput = apiModel.modalities?.input || ["text"];
@@ -200,16 +217,12 @@ function transformApiModel(apiModel: any): JsonModel {
   return {
     id: apiModel.id,
     name: apiModel.name || apiModel.id,
+    type: "chat",
     api,
     baseUrl,
-    reasoning: apiModel.reasoning || false,
+    reasoning: apiModel.capabilities?.reasoning?.supported ?? apiModel.reasoning ?? false,
     input,
-    cost: {
-      input: apiModel.cost?.input || 0,
-      output: apiModel.cost?.output || 0,
-      cacheRead: apiModel.cost?.cache_read || 0,
-      cacheWrite: apiModel.cost?.cache_write || 0,
-    },
+    cost: liveModelCost(apiModel),
     // The live /v1/models endpoint exposes only {id, object, created, owned_by}
     // — no `limit`, no `context_length`. A literal `|| 131072` here used to make
     // every "API silent" model truthy 131072, which then clobbered the curated
@@ -230,7 +243,7 @@ async function fetchLiveModels(apiKey: string, signal?: AbortSignal): Promise<Js
     const data = await response.json();
     const apiModels = Array.isArray(data) ? data : (data.data || []);
     if (!Array.isArray(apiModels) || apiModels.length === 0) return null;
-    return apiModels.map(transformApiModel);
+    return apiModels.map(transformApiModel).filter((model): model is JsonModel => model !== undefined);
   } catch {
     return null;
   }
@@ -310,11 +323,22 @@ function mergeWithEmbedded(liveModels: JsonModel[], embeddedModels: JsonModel[])
 const DEPRECATED_MODEL_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 // Grace-period deprecated models with deprecation metadata stripped.
+/** Chat-incompatible or Go-delisted ids kept out of stale caches and grace periods. */
+const GO_MODEL_EXCLUSIONS = new Set([
+  "hy4-flash-free",
+  "jev-1.14",
+  "gemini-decision-1",
+  "gpt-6-luna-decision",
+  "text-embedding-3-small",
+  "qwen3-embedding-8b",
+  "gemini-embedding-2",
+]);
+
 function activeDeprecatedModels(): JsonModel[] {
   const now = Date.now();
   const result: JsonModel[] = [];
   for (const entry of Object.values(deprecatedData as Record<string, JsonModel & { deprecatedAt?: string }>)) {
-    if (!entry?.id) continue;
+    if (!entry?.id || GO_MODEL_EXCLUSIONS.has(entry.id)) continue;
     const removedAt = Date.parse(entry.deprecatedAt ?? "");
     if (Number.isNaN(removedAt) || now - removedAt > DEPRECATED_MODEL_TTL_MS) continue;
     const model = { ...entry } as JsonModel & { deprecatedAt?: string };
@@ -333,7 +357,9 @@ function withDeprecated(models: JsonModel[]): JsonModel[] {
 
 function loadStaleModels(embeddedModels: JsonModel[]): JsonModel[] {
   markCacheLoaded(CACHE_PATH); // stat before read: lets session_start spot newer caches
-  const cached = loadCachedModels();
+  const cached = loadCachedModels()?.filter(
+    (model) => !GO_MODEL_EXCLUSIONS.has(model.id) && (model.type === undefined || model.type === "chat"),
+  );
   if (!cached || cached.length === 0) return embeddedModels;
 
   // Merge embedded models that are missing from cache (newly added models)

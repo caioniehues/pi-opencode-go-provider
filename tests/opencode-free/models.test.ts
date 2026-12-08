@@ -610,9 +610,51 @@ describe("free model discovery", () => {
   });
 });
 
+describe("verified thinking maps", () => {
+  it("ignores remote metadata that marks an unsupported effort as supported", async () => {
+    const { fetcher } = createFetcher((url) => {
+      if (url === MODEL_CATALOG_URL) {
+        return jsonResponse(
+          JSON.stringify([
+            {
+              ...remoteDeepSeek,
+              thinkingLevelMap: {
+                off: null,
+                minimal: null,
+                low: null,
+                medium: null,
+                high: null,
+                xhigh: "xhigh",
+                max: null,
+              },
+            },
+          ]),
+          200,
+          { "last-modified": FUTURE_LAST_MODIFIED },
+        );
+      }
+
+      return jsonResponse(JSON.stringify({ data: [{ id: remoteDeepSeek.id }] }));
+    });
+
+    const models = requireModels(await discoverFreeModels({
+      baseUrl: "http://proxy.test/v1",
+      headers: {},
+      signal: new AbortController().signal,
+      fetcher,
+      allowNetwork: true,
+    }));
+
+    expect(models[0]?.thinkingLevelMap).toMatchObject({
+      xhigh: null,
+      max: "max",
+    });
+  });
+});
+
 describe("free model wire routing", () => {
   it("routes only curated Responses models through the Responses adapter", () => {
     expect(isResponsesWireModel("subq-savant-1.4-free")).toBe(true);
-    expect(isResponsesWireModel("tinsel-alpha-free")).toBe(false);
+    expect(isResponsesWireModel("tinsel-alpha-free")).toBe(true);
   });
 });

@@ -19,6 +19,13 @@ export const DEFAULT_BASE_URL = "https://opencode.ai/inference/openai/v1";
 /** Pi's native OpenCode catalog overlay, as served by pi.dev. */
 export const MODEL_CATALOG_URL = "https://pi.dev/api/models/providers/opencode?types=chat";
 
+/** Free ids currently absent from the live free endpoint. */
+const INACTIVE_FREE_MODEL_IDS = new Set(["glm-5.3-flash-free"]);
+
+function isActiveFreeModel(config: { id: string }): boolean {
+  return !INACTIVE_FREE_MODEL_IDS.has(config.id);
+}
+
 /** Chat model configuration accepted by `ProviderConfig.models`. */
 export type FreeChatModelConfig = Extract<ProviderModelConfig, { reasoning: boolean }>;
 
@@ -45,6 +52,7 @@ export interface ModelCatalogSnapshot {
 /** The visible live selection and the complete metadata backing conditional requests. */
 export interface FreeModelsStoreEntry extends ModelsStoreEntry {
   catalog?: readonly FreeChatModelConfig[];
+  liveIds?: readonly string[];
 }
 
 interface RemoteCost {
@@ -181,9 +189,9 @@ interface FreeModelLatencyOverlay {
  * effort axis are intentionally absent so no unsupported effort parameter is
  * sent.
  */
-const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
+const FREE_MODEL_OVERRIDES: Record<string, FreeModelLatencyOverlay> = {
   "hy4-flash-free": {
-    thinkingLevelMap: {
+    thinkingLevelMapOverride: {
       off: "none",
       minimal: null,
       low: null,
@@ -199,7 +207,7 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
     },
   },
   "nemotron-3.5-super-vl-free": {
-    thinkingLevelMap: {
+    thinkingLevelMapOverride: {
       off: "none",
       minimal: "minimal",
       low: "low",
@@ -215,7 +223,7 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
     },
   },
   "deepseek-v4.1-flash-free": {
-    thinkingLevelMap: {
+    thinkingLevelMapOverride: {
       off: null,
       minimal: null,
       low: "low",
@@ -234,7 +242,7 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
     },
   },
   "seaglass-alpha-free": {
-    thinkingLevelMap: {
+    thinkingLevelMapOverride: {
       off: null,
       minimal: "minimal",
       low: "low",
@@ -254,7 +262,7 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
     },
   },
   "flint-40b-free": {
-    thinkingLevelMap: {
+    thinkingLevelMapOverride: {
       off: null,
       minimal: null,
       low: "low",
@@ -291,7 +299,10 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
     },
   },
   "tinsel-alpha-free": {
-    thinkingLevelMap: {
+    // The chat-completions translator rejects the gateway's max effort as xhigh.
+    // Live catalog marks this model as openai-responses, so use that wire here too.
+    wireApi: "openai-responses",
+    thinkingLevelMapOverride: {
       off: null,
       minimal: null,
       low: null,
@@ -300,10 +311,9 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
       xhigh: null,
       max: "max",
     },
-    compat: {
-      supportsStore: false,
+    compatOverrides: {
       supportsDeveloperRole: false,
-      maxTokensField: "max_tokens",
+      sessionAffinityFormat: "openai-nosession",
     },
   },
   "iceman-free": {
@@ -321,8 +331,8 @@ const FREE_MODEL_LATENCY_DEFAULTS: Record<string, FreeModelLatencyOverlay> = {
  * levels, promptCache, and compat flags) so remote catalog refreshes cannot
  * regress proven gateway fixes.
  */
-function applyLatencyDefaults(config: FreeChatModelConfig): FreeChatModelConfig {
-  const overlay = FREE_MODEL_LATENCY_DEFAULTS[config.id];
+function applyFreeModelOverrides(config: FreeChatModelConfig): FreeChatModelConfig {
+  const overlay = FREE_MODEL_OVERRIDES[config.id];
 
   if (!overlay) return config;
 
@@ -354,7 +364,7 @@ function applyLatencyDefaults(config: FreeChatModelConfig): FreeChatModelConfig 
  * protocol inside the free stream adapter. The overlay is the single source.
  */
 export function isResponsesWireModel(id: string): boolean {
-  return FREE_MODEL_LATENCY_DEFAULTS[id]?.wireApi === "openai-responses";
+  return FREE_MODEL_OVERRIDES[id]?.wireApi === "openai-responses";
 }
 
 /**
@@ -366,7 +376,9 @@ export function isResponsesWireModel(id: string): boolean {
  * @returns Free chat model configurations from Pi's bundled catalog
  */
 export function initialFreeModels(): FreeChatModelConfig[] {
-  return [...freeBuiltinModels().values()].map(applyLatencyDefaults);
+  return [...freeBuiltinModels().values()]
+    .map(applyFreeModelOverrides)
+    .filter(isActiveFreeModel);
 }
 
 /**
@@ -375,16 +387,22 @@ export function initialFreeModels(): FreeChatModelConfig[] {
  *
  * @param models - Models from `RefreshModelsContext.stored`
  * @param providerId - Provider id that owns the cached catalog
+ * @param liveIds - Ids reported by the last live discovery, when known
  * @returns Chat model configurations owned by this provider
  */
 export function configsFromStoredModels(
   models: readonly AnyModel[],
   providerId: string,
+  liveIds?: readonly string[],
 ): FreeChatModelConfig[] {
   const configs: FreeChatModelConfig[] = [];
 
   for (const model of models) {
     if (!isModelType(model, "chat")) continue;
+
+    if (!isActiveFreeModel(model)) continue;
+
+    if (liveIds && !liveIds.includes(model.id)) continue;
 
     if (model.provider !== providerId) continue;
 
@@ -424,6 +442,8 @@ export function catalogFromStoredEntry(
     const config = configFromRemote({ ...entry, api: "openai-completions" });
 
     if (!config) return undefined;
+
+    if (!isActiveFreeModel(config)) continue;
 
     models.push(config);
   }
@@ -540,6 +560,8 @@ function freeBuiltinModels(): Map<string, FreeChatModelConfig> {
   for (const model of getBuiltinModels("opencode")) {
     if (!isSupportedFreeApi(model.api)) continue;
 
+    if (!isActiveFreeModel(model)) continue;
+
     if (model.cost.input !== 0 || model.cost.output !== 0) continue;
 
     const config = fromModel(model);
@@ -565,9 +587,11 @@ function freeCatalogModels(
 ): Map<string, FreeChatModelConfig> {
   const models = freeBuiltinModels();
 
-  for (const config of catalog) models.set(config.id, config);
+  for (const config of catalog) {
+    if (isActiveFreeModel(config)) models.set(config.id, config);
+  }
 
-  for (const [id, config] of models) models.set(id, applyLatencyDefaults(config));
+  for (const [id, config] of models) models.set(id, applyFreeModelOverrides(config));
 
   return models;
 }

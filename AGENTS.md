@@ -48,6 +48,12 @@ Provider API  ──fetch──►  models.json  ──apply──►  patch.jso
 ### Update models from the provider API
 → Run `node scripts/update-models.js` (may require an API key env var).
 
+### Debug a live provider error
+→ Read `docs/DEBUGGING.md` before changing catalog or thinking-map code.
+
+### Change a live catalog transformer
+→ Update `tests/opencode-free/free-catalog-regressions.test.ts` first.
+
 ### Regenerate the README model table
 → Run `node scripts/update-models.js` — it updates both `models.json` and the README table.
 

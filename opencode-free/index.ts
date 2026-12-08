@@ -158,18 +158,21 @@ async function refreshModels(
 ): Promise<FreeChatModelConfig[]> {
   const baseUrl = stripTrailingSlashes(context.baseUrl ?? DEFAULT_BASE_URL);
   const memory = state.cached?.baseUrl === baseUrl ? state.cached : undefined;
+  const storedLiveIds =
+    memory?.entry.liveIds ?? (context.stored as FreeModelsStoreEntry | undefined)?.liveIds;
 
   const storedModels = configsFromStoredModels(
     (context.stored?.models ?? []).filter(
       (model) => stripTrailingSlashes(model.baseUrl) === baseUrl,
     ),
     PROVIDER_ID,
+    storedLiveIds,
   );
 
   const stored = memory?.entry ?? (storedModels.length > 0 ? context.stored : undefined);
 
   const cachedModels = memory
-    ? configsFromStoredModels(memory.entry.models, PROVIDER_ID)
+    ? configsFromStoredModels(memory.entry.models, PROVIDER_ID, memory.entry.liveIds)
     : storedModels;
 
   const fallbackModels = cachedModels.length > 0 ? cachedModels : initialFreeModels();
@@ -224,6 +227,7 @@ async function refreshModels(
   await publish({
     models: storedModelsFromConfigs(outcome.models, PROVIDER_ID, baseUrl),
     catalog: outcome.catalog.models,
+    liveIds: outcome.models.map((model) => model.id),
     checkedAt: Date.now(),
     lastModified: outcome.catalog.lastModified,
     etag: outcome.catalog.etag,
@@ -247,8 +251,8 @@ function isRecent(timestamp: number | undefined, now: number, ttl: number): bool
 }
 
 /**
- * Reads PI_OPENCODE_FREE_COMPACTION_CONCURRENCY, clamped to 1..8. An invalid or
- * absent value returns undefined so the compaction handler keeps its default.
+ * Reads PI_OPENCODE_FREE_COMPACTION_CONCURRENCY when it is an integer from 1 to 8.
+ * An invalid or absent value returns undefined so the handler keeps its default.
  */
 function compactionConcurrencyFromEnv(): number | undefined {
   const value = Number(process.env.PI_OPENCODE_FREE_COMPACTION_CONCURRENCY);
