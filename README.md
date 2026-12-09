@@ -87,10 +87,8 @@ pi
 | GPT-5.6 Luna | Responses | Text + Image | 1.1M | 128K | $0.20 | $1.20 |
 | GPT-6 Luna | Completions | Text + Image | 1.1M | 128K | $0.10 | $0.50 |
 | Grok 4.7 | Completions | Text + Image | 500K | 500K | $2.00 | $6.00 |
-| Hy3 | Completions | Text | 256K | 128K | $0.14 | $0.58 |
 | Hy4 | Completions | Text + Image | 1.0M | 66K | $0.83 | $2.50 |
 | Hy4 flash | Completions | Text + Image | 1.0M | 66K | $0.07 | $0.28 |
-| Hy4 preview | Completions | Text | 1.0M | 66K | $0.83 | $2.50 |
 | Iceman Contributor Free | Completions | Text | 262K | 131K | — | — |
 | Kimi K3 (2x usage) | Completions | Text + Image | 1.0M | 1.0M | $3.00 | $15.00 |
 | Kimi K3.1 Pro | Completions | Text + Image | 1.0M | 1.0M | $2.00 | $10.00 |
@@ -100,6 +98,7 @@ pi
 | MiniMax M3.1 Flash | Completions | Text + Image | 1.0M | 524K | $0.15 | $0.60 |
 | MiniMax M4 | Completions | Text + Image | 1.0M | 262K | $0.80 | $3.10 |
 | MiniMax-M3 | Anthropic | Text + Image | 1.0M | 131K | $0.30 | $1.20 |
+| Muse Ember 1.1 Free | Completions | Text + Image | 1.0M | 270K | — | — |
 | Muse Spark 1.2 Contributor | Responses | Text + Image | 1.0M | 131K | $0.10 | $0.20 |
 | Muse Spark 1.3 Contributor | Responses | Text + Image | 1.0M | 131K | $0.10 | $0.20 |
 | Qwen3.7 Plus | Anthropic | Text + Image | 1.0M | 66K | $0.40 | $1.60 |
@@ -107,7 +106,7 @@ pi
 | Qwen3.8 Max | Anthropic | Text + Image | 1.0M | 131K | $2.00 | $6.00 |
 | Qwen4 Max | Anthropic | Text + Image | 1.0M | 262K | $1.50 | $4.50 |
 | Step 5 | Completions | Text + Image | 1.0M | 66K | $1.00 | $2.70 |
-| SubQ Savant 1.4 Free | Completions | Text + Image | 4.2M | 4.2M | — | — |
+| SubQ Savant 1.4 Free | Responses | Text + Image | 4.2M | 4.2M | — | — |
 *Costs are per million tokens. Prices subject to change - check [opencode.ai](https://opencode.ai) for current pricing.*
 
 ## Usage
